@@ -31,17 +31,18 @@ final class Model: ObservableObject {
     @Published var img = icon("", charging: false, dim: true)
     @Published var detail = "Checking…"
     @Published var pings = 0
-    private var busy = false, last = "", tick = 0, lastReport = Data(), quiet = Date()
+    private var busy = false, on = false, last = "", tick = 0, lastReport = Data(), quiet = Date()
     private var hid: IOHIDManager?
 
     init() {
         poll()
         listen()
-        // Safety net: poll every 10 s until the dongle has sent a change report, then only every 5 min.
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+        // The dongle reports power on/off but not the charger. So: every 3 s while the headset is on,
+        // every 9 s while it is off and no report has ever arrived, otherwise every 5 min.
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             guard let s = self else { return }
             s.tick += 1
-            if s.pings == 0 || s.tick % 30 == 0 { s.poll() }
+            if s.tick % (s.on ? 1 : s.pings == 0 ? 3 : 100) == 0 { s.poll() }
         }
     }
 
@@ -87,6 +88,7 @@ final class Model: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = false
                 self.quiet = Date().addingTimeInterval(3)
+                self.on = ["BATTERY_CHARGING", "BATTERY_AVAILABLE"].contains(status ?? "")
                 switch status {
                 case "BATTERY_CHARGING":
                     self.img = icon("", charging: true, dim: false); self.detail = "Charging"
