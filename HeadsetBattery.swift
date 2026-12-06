@@ -1,19 +1,24 @@
 import SwiftUI
 import WidgetKit
+import IOKit.hid
 
 func icon(_ text: String, charging: Bool, dim: Bool) -> NSImage {
     func sym(_ name: String, _ pt: CGFloat) -> NSImage {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)!
             .withSymbolConfiguration(.init(pointSize: pt, weight: .regular))!
     }
-    let hp = sym("headphones", 15), bolt = sym("bolt.fill", 8)
+    let hp = sym("headphones", 15), bolt = sym("bolt.fill", 11)
     let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.menuBarFont(ofSize: 0)]
     let ts = (text as NSString).size(withAttributes: attrs)
     let h: CGFloat = 18, hy = (h - hp.size.height) / 2
     let img = NSImage(size: NSSize(width: hp.size.width + (text.isEmpty ? 0 : ts.width + 3), height: h), flipped: false) { _ in
         hp.draw(at: NSPoint(x: 0, y: hy), from: .zero, operation: .sourceOver, fraction: dim ? 0.4 : 1)
         if charging {
-            bolt.draw(at: NSPoint(x: (hp.size.width - bolt.size.width) / 2, y: hy), from: .zero, operation: .sourceOver, fraction: 1)
+            let b = NSPoint(x: hp.size.width - bolt.size.width, y: 0)
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)] as [(CGFloat, CGFloat)] {
+                bolt.draw(at: NSPoint(x: b.x + dx, y: b.y + dy), from: .zero, operation: .destinationOut, fraction: 1)
+            }
+            bolt.draw(at: b, from: .zero, operation: .sourceOver, fraction: 1)
         }
         (text as NSString).draw(at: NSPoint(x: hp.size.width + 3, y: (h - ts.height) / 2), withAttributes: attrs)
         return true
@@ -25,12 +30,43 @@ func icon(_ text: String, charging: Bool, dim: Bool) -> NSImage {
 final class Model: ObservableObject {
     @Published var img = icon("", charging: false, dim: true)
     @Published var detail = "Checking…"
-    private var busy = false
-    private var last = ""
+    @Published var pings = 0
+    private var busy = false, last = "", tick = 0, lastReport = Data(), quiet = Date()
+    private var hid: IOHIDManager?
 
     init() {
         poll()
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.poll() }
+        listen()
+        // Safety net: poll every 10 s until the dongle has sent a change report, then only every 5 min.
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            guard let s = self else { return }
+            s.tick += 1
+            if s.pings == 0 || s.tick % 30 == 0 { s.poll() }
+        }
+    }
+
+    func listen() {
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDManagerSetDeviceMatching(m, [kIOHIDVendorIDKey: 0x0951, kIOHIDProductIDKey: 0x16c4] as CFDictionary)
+        IOHIDManagerRegisterDeviceMatchingCallback(m, { ctx, _, _, dev in
+            let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 256)
+            IOHIDDeviceRegisterInputReportCallback(dev, buf, 256, { ctx, _, _, _, _, report, len in
+                let d = Data(bytes: report, count: len)
+                let model = Unmanaged<Model>.fromOpaque(ctx!).takeUnretainedValue()
+                DispatchQueue.main.async { model.ping(d) }
+            }, ctx)
+        }, Unmanaged.passUnretained(self).toOpaque())
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        hid = m
+    }
+
+    // A report from the dongle that differs from the last one means the headset state changed.
+    func ping(_ d: Data) {
+        guard !busy, Date() > quiet, d != lastReport else { return }
+        lastReport = d
+        pings += 1
+        poll()
     }
 
     func poll() {
@@ -50,6 +86,7 @@ final class Model: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.busy = false
+                self.quiet = Date().addingTimeInterval(3)
                 switch status {
                 case "BATTERY_CHARGING":
                     self.img = icon("", charging: true, dim: false); self.detail = "Charging"
@@ -78,6 +115,7 @@ struct HeadsetBattery: App {
     var body: some Scene {
         MenuBarExtra {
             Text(m.detail)
+            Text("Change reports from dongle: \(m.pings)")
             Divider()
             Button("Quit") { NSApp.terminate(nil) }
         } label: {
