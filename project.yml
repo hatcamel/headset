@@ -1,0 +1,39 @@
+name: HeadsetBattery
+options:
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  HeadsetBattery:
+    type: application
+    platform: macOS
+    sources: [HeadsetBattery.swift]
+    info:
+      path: App-Info.plist
+      properties:
+        LSUIElement: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.headsetbattery
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_APP_SANDBOX: NO
+    dependencies:
+      - target: HeadsetWidget
+  HeadsetWidget:
+    type: app-extension
+    platform: macOS
+    sources: [HeadsetWidget.swift]
+    info:
+      path: Widget-Info.plist
+      properties:
+        CFBundleDisplayName: Headset battery
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.temporary-exception.files.absolute-path.read-only: ["/Users/Shared/"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.headsetbattery.widget
+        CODE_SIGN_IDENTITY: "-"
