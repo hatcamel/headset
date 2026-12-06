@@ -87,7 +87,7 @@ final class Model: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.busy = false
-                self.quiet = Date().addingTimeInterval(3)
+                self.quiet = Date().addingTimeInterval(0.5)
                 self.on = ["BATTERY_CHARGING", "BATTERY_AVAILABLE"].contains(status ?? "")
                 switch status {
                 case "BATTERY_CHARGING":
