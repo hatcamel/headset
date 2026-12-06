@@ -30,19 +30,21 @@ func icon(_ text: String, charging: Bool, dim: Bool) -> NSImage {
 final class Model: ObservableObject {
     @Published var img = icon("", charging: false, dim: true)
     @Published var detail = "Checking…"
-    @Published var pings = 0
     private var busy = false, on = false, last = "", tick = 0, lastReport = Data(), quiet = Date()
     private var hid: IOHIDManager?
 
     init() {
+        // Register the widget with macOS, so no Terminal step is needed after an install.
+        let widget = Bundle.main.builtInPlugInsURL!.appendingPathComponent("HeadsetWidget.appex").path
+        try? Process.run(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c",
+            "pluginkit -a '\(widget)'; pluginkit -e use -i local.headsetbattery.widget; killall chronod"])
         poll()
         listen()
-        // The dongle reports power on/off but not the charger. So: every 3 s while the headset is on,
-        // every 9 s while it is off and no report has ever arrived, otherwise every 5 min.
+        // The dongle reports power on/off, not the charger: read every 3 s while on, every 9 s while off.
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             guard let s = self else { return }
             s.tick += 1
-            if s.tick % (s.on ? 1 : s.pings == 0 ? 3 : 100) == 0 { s.poll() }
+            if s.tick % (s.on ? 1 : 3) == 0 { s.poll() }
         }
     }
 
@@ -62,12 +64,11 @@ final class Model: ObservableObject {
         hid = m
     }
 
-    // A report from the dongle that differs from the last one means the headset state changed.
+    // A report that differs from the last one means the headset state changed (power on or off).
     func ping(_ d: Data) {
-        guard !busy, Date() > quiet, d != lastReport else { return }
+        let changed = d != lastReport
         lastReport = d
-        pings += 1
-        poll()
+        if changed && !busy && Date() > quiet { poll() }
     }
 
     func poll() {
@@ -97,8 +98,7 @@ final class Model: ObservableObject {
                 default:
                     self.img = icon("", charging: false, dim: true); self.detail = "Headset off"
                 }
-                let state = ["BATTERY_CHARGING", "BATTERY_AVAILABLE"].contains(status ?? "") ? status! : "OFF"
-                let line = "\(state) \(level)"
+                let line = "\(self.on ? status! : "OFF") \(level)"
                 if line != self.last {
                     self.last = line
                     try? line.write(toFile: "/Users/Shared/headset.txt", atomically: true, encoding: .utf8)
@@ -117,7 +117,6 @@ struct HeadsetBattery: App {
     var body: some Scene {
         MenuBarExtra {
             Text(m.detail)
-            Text("Change reports from dongle: \(m.pings)")
             Divider()
             Button("Quit") { NSApp.terminate(nil) }
         } label: {
