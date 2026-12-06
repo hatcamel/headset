@@ -1,5 +1,7 @@
 name: build
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-latest
@@ -8,7 +10,8 @@ jobs:
       - run: brew install xcodegen && xcodegen
       - run: xcodebuild -project HeadsetBattery.xcodeproj -scheme HeadsetBattery -configuration Release -derivedDataPath build
       - run: ditto -c -k --keepParent build/Build/Products/Release/HeadsetBattery.app HeadsetBattery.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HeadsetBattery
-          path: HeadsetBattery.zip
+      - run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest HeadsetBattery.zip --title HeadsetBattery --notes "Latest build"
+        env:
+          GH_TOKEN: ${{ github.token }}
