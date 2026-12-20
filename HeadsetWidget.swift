@@ -58,13 +58,9 @@ private struct WidgetView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-
-            if let updatedAt = state?.updatedAt {
-                Text("Checked \(updatedAt, style: .relative) ago")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     private func label(state: SharedBatteryState?, level: Int) -> String {
@@ -86,7 +82,7 @@ struct HeadsetWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Headset battery")
-        .description("Shows headset charge state, battery level, and last check.")
+        .description("Shows headset charge state and battery level.")
         .supportedFamilies([.systemSmall])
     }
 }
