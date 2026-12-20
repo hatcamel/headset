@@ -9,6 +9,7 @@ targets:
     platform: macOS
     sources:
       - path: HeadsetBattery.swift
+      - path: SharedBatteryState.swift
       - path: SharedAssets.xcassets
     info:
       path: App-Info.plist
@@ -29,6 +30,7 @@ targets:
     platform: macOS
     sources:
       - path: HeadsetWidget.swift
+      - path: SharedBatteryState.swift
       - path: SharedAssets.xcassets
     info:
       path: Widget-Info.plist

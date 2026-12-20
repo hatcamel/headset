@@ -1,175 +1,476 @@
 import SwiftUI
 import WidgetKit
-import IOKit.hid
+import os
 
-// MARK: - Menu-bar icon (custom SVG assets + optional percent text)
+private let logger = Logger(subsystem: "local.headsetbattery", category: "app")
 
-func menuIcon(text: String, charging: Bool, dim: Bool) -> NSImage {
-    let name = charging ? "headphones-charging" : "headphones"
-    let base = (NSImage(named: name) ?? NSImage(systemSymbolName: "headphones", accessibilityDescription: nil)!)
-        .copy() as! NSImage
-
-    let targetH: CGFloat = 18
-    let scale = targetH / max(base.size.height, 1)
-    let iconW = base.size.width * scale
-    let iconH = targetH
-
-    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.menuBarFont(ofSize: 0)]
-    let textSize = text.isEmpty ? .zero : (text as NSString).size(withAttributes: attrs)
-    let totalW = iconW + (text.isEmpty ? 0 : textSize.width + 3)
-
-    let img = NSImage(size: NSSize(width: totalW, height: iconH), flipped: false) { _ in
-        let rect = NSRect(x: 0, y: 0, width: iconW, height: iconH)
-        base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: dim ? 0.4 : 1.0)
-
-        if !text.isEmpty {
-            let ty = (iconH - textSize.height) / 2
-            (text as NSString).draw(at: NSPoint(x: iconW + 3, y: ty), withAttributes: attrs)
-        }
-        return true
-    }
-    img.isTemplate = true
-    return img
+private struct HeadsetReading: Sendable {
+    let status: BatteryStatus
+    let level: Int
+    let timeToFullMinutes: Int?
+    let timeToEmptyMinutes: Int?
 }
 
-// MARK: - Model
-
+@MainActor
 final class Model: ObservableObject {
-    @Published var img = menuIcon(text: "", charging: false, dim: true)
-    @Published var detail = "Checking…"
+    @Published private(set) var image = menuIcon(text: "", charging: false, dim: true)
+    @Published private(set) var detail = "Checking headset…"
+    @Published private(set) var status: BatteryStatus = .unavailable
+    @Published private(set) var level = -1
+    @Published private(set) var lastChecked: Date?
+    @Published private(set) var readError: String?
+    @Published private(set) var pollIntervalSeconds: Int
 
     private var busy = false
-    private var on = false
-    private var lastLine = ""
-    private var tick = 0
-    private var lastReport = Data()
-    private var quietUntil = Date()
-    private var hid: IOHIDManager?
+    private var timer: Timer?
+    private var lastPollStartedAt: Date?
+    private var lastRawLevel: Int?
+    private var stableLevel: Int?
+    private var chargeBaseline: Int?
+    private var chargeTrendStartedAt: Date?
+    private var risingSamples = 0
+    private var chargePeakLevel: Int?
+    private var inferredCharging = false
+    private var hasReadSuccessfully = false
 
-    private let vendorID  = 0x0951
-    private let productID = 0x16c4
+    private let defaults = UserDefaults.standard
+    private let pollIntervalKey = "pollIntervalSeconds"
 
     init() {
-        registerWidget()
-        poll()
-        startHID()
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.tick += 1
-            if self.tick % (self.on ? 1 : 3) == 0 { self.poll() }
+        pollIntervalSeconds = UserDefaults.standard.object(forKey: "pollIntervalSeconds") as? Int ?? 60
+
+        if let cached = SharedBatteryState.read() {
+            status = cached.status
+            level = cached.level
+            lastChecked = cached.updatedAt
+            stableLevel = cached.level >= 0 ? cached.level : nil
+            lastRawLevel = stableLevel
+            inferredCharging = cached.isChargingInferred ?? false
+            hasReadSuccessfully = true
+            updatePresentation()
         }
+
+        registerWidget()
+        poll(force: true)
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollIfDue() }
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
     }
 
     private func registerWidget() {
         guard let url = Bundle.main.builtInPlugInsURL?
             .appendingPathComponent("HeadsetWidget.appex") else { return }
-        let path = url.path
-        try? Process.run(URL(fileURLWithPath: "/bin/sh"), arguments: [
-            "-c",
-            "pluginkit -a '\(path)'; pluginkit -e use -i local.headsetbattery.widget; killall chronod 2>/dev/null"
-        ])
-    }
 
-    private func startHID() {
-        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        IOHIDManagerSetDeviceMatching(manager, [
-            kIOHIDVendorIDKey: vendorID,
-            kIOHIDProductIDKey: productID
-        ] as CFDictionary)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+        process.arguments = ["-a", url.path]
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                logger.error("pluginkit failed to register the widget (exit code \(process.terminationStatus))")
+                return
+            }
 
-        IOHIDManagerRegisterDeviceMatchingCallback(manager, { ctx, _, _, device in
-            let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 256)
-            IOHIDDeviceRegisterInputReportCallback(device, buf, 256, { ctx, _, _, _, _, report, len in
-                let data = Data(bytes: report, count: len)
-                let model = Unmanaged<Model>.fromOpaque(ctx!).takeUnretainedValue()
-                DispatchQueue.main.async { model.hidPing(data) }
-            }, ctx)
-        }, Unmanaged.passUnretained(self).toOpaque())
-
-        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-        IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        hid = manager
-    }
-
-    private func hidPing(_ data: Data) {
-        let changed = data != lastReport
-        lastReport = data
-        if changed && !busy && Date() > quietUntil {
-            poll()
+            let enable = Process()
+            enable.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+            enable.arguments = ["-e", "use", "-i", "local.headsetbattery.widget"]
+            try enable.run()
+            enable.waitUntilExit()
+            if enable.terminationStatus != 0 {
+                logger.error("pluginkit failed to enable the widget (exit code \(enable.terminationStatus))")
+            }
+        } catch {
+            logger.error("Unable to register widget: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    func poll() {
-        guard !busy else { return }
-        busy = true
+    private func pollIfDue() {
+        guard let lastPollStartedAt else {
+            poll(force: true)
+            return
+        }
+        if Date().timeIntervalSince(lastPollStartedAt) >= effectivePollInterval {
+            poll(force: true)
+        }
+    }
 
-        DispatchQueue.global().async {
-            let result = Self.runHeadsetControl()
-            DispatchQueue.main.async {
+    private var effectivePollInterval: TimeInterval {
+        if status == .off {
+            return max(TimeInterval(pollIntervalSeconds), 300)
+        }
+        if inferredCharging || risingSamples > 0 || status == .charging {
+            return min(TimeInterval(pollIntervalSeconds), 30)
+        }
+        return TimeInterval(pollIntervalSeconds)
+    }
+
+    func poll(force: Bool = false) {
+        guard !busy else { return }
+        if !force,
+           let lastPollStartedAt,
+           Date().timeIntervalSince(lastPollStartedAt) < effectivePollInterval {
+            return
+        }
+
+        busy = true
+        lastPollStartedAt = Date()
+        readError = nil
+
+        Task.detached {
+            let result = Self.readHeadset()
+            await MainActor.run {
                 self.busy = false
-                self.quietUntil = Date().addingTimeInterval(0.5)
-                self.apply(status: result?.status, level: result?.level ?? -1)
+                switch result {
+                case .success(let reading):
+                    self.apply(reading)
+                case .failure(let error):
+                    self.readError = error.localizedDescription
+                    self.detail = "Unable to read headset"
+                    logger.error("Headset battery read failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
     }
 
-    private static func runHeadsetControl() -> (status: String, level: Int)? {
-        let candidates = [
+    nonisolated private static func readHeadset() -> Result<HeadsetReading, Error> {
+        let knownPaths = [
             "/opt/homebrew/bin/headsetcontrol",
             "/usr/local/bin/headsetcontrol"
         ]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return nil
+        let pathCandidates = ProcessInfo.processInfo.environment["PATH", default: ""]
+            .split(separator: ":")
+            .map { String($0) + "/headsetcontrol" }
+        guard let executable = (knownPaths + pathCandidates)
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return .failure(ReadError.headsetControlNotFound)
         }
 
         let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: bin)
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["-b", "-o", "json"]
-        process.standardOutput = pipe
+        process.standardOutput = output
 
         do {
             try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard
-                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let device = (json["devices"] as? [[String: Any]])?.first,
-                let battery = device["battery"] as? [String: Any]
-            else { return nil }
+            guard process.terminationStatus == 0 else {
+                return .failure(ReadError.commandFailed(process.terminationStatus))
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let devices = json["devices"] as? [[String: Any]] else {
+                return .failure(ReadError.invalidOutput)
+            }
+            guard let device = devices.first(where: {
+                      ($0["id_vendor"] as? Int) == 0x0951
+                          && ($0["id_product"] as? Int) == 0x16c4
+                  }),
+                  let battery = device["battery"] as? [String: Any],
+                  let rawStatus = battery["status"] as? String else {
+                return .success(HeadsetReading(
+                    status: .off,
+                    level: -1,
+                    timeToFullMinutes: nil,
+                    timeToEmptyMinutes: nil
+                ))
+            }
 
-            let status = battery["status"] as? String ?? "UNKNOWN"
-            let level = battery["level"] as? Int ?? -1
-            return (status, level)
+            let state: BatteryStatus
+            switch rawStatus {
+            case "BATTERY_AVAILABLE": state = .available
+            case "BATTERY_CHARGING": state = .charging
+            case "BATTERY_UNAVAILABLE": state = .off
+            default: return .failure(ReadError.unknownStatus(rawStatus))
+            }
+
+            let rawLevel = battery["level"] as? Int ?? -1
+            guard rawLevel == -1 || (0...100).contains(rawLevel) else {
+                return .failure(ReadError.invalidLevel(rawLevel))
+            }
+
+            return .success(HeadsetReading(
+                status: state,
+                level: rawLevel,
+                timeToFullMinutes: battery["time_to_full_min"] as? Int,
+                timeToEmptyMinutes: battery["time_to_empty_min"] as? Int
+            ))
         } catch {
-            return nil
+            return .failure(error)
         }
     }
 
-    private func apply(status: String?, level: Int) {
-        on = ["BATTERY_CHARGING", "BATTERY_AVAILABLE"].contains(status ?? "")
+    private func apply(_ reading: HeadsetReading) {
+        let previousStatus = status
+        let previousLevel = level
+        let wasCharging = status == .charging
+        let validLevel = (0...100).contains(reading.level)
+        var nextStatus = reading.status
+        var nextLevel = reading.level
 
-        switch status {
-        case "BATTERY_CHARGING":
-            img = menuIcon(text: "", charging: true, dim: false)
-            detail = "Charging"
-        case "BATTERY_AVAILABLE":
-            img = menuIcon(text: "\(level)%", charging: false, dim: false)
-            detail = "About \(max(level, 0) * 3 / 10) h left (estimate)"
-        default:
-            img = menuIcon(text: "", charging: false, dim: true)
-            detail = "Headset off"
+        if reading.status == .charging {
+            nextStatus = .charging
+            inferredCharging = false
+            risingSamples = 0
+            chargePeakLevel = nil
+            chargeBaseline = nil
+            chargeTrendStartedAt = nil
+            if validLevel {
+                stableLevel = reading.level
+                lastRawLevel = reading.level
+            }
+            nextLevel = validLevel ? reading.level : (stableLevel ?? level)
+        } else if reading.status == .available, validLevel {
+            if wasCharging && !inferredCharging {
+                // The device's explicit charging flag cleared, so the cable was removed.
+                inferredCharging = false
+                risingSamples = 0
+                chargePeakLevel = nil
+                stableLevel = reading.level
+                chargeTrendStartedAt = nil
+                lastRawLevel = reading.level
+                nextStatus = .available
+                nextLevel = reading.level
+            } else if inferredCharging {
+                chargePeakLevel = max(chargePeakLevel ?? reading.level, reading.level)
+                if reading.level <= (chargePeakLevel ?? reading.level) - 2 {
+                    inferredCharging = false
+                    risingSamples = 0
+                    chargePeakLevel = nil
+                    stableLevel = reading.level
+                    chargeBaseline = nil
+                    chargeTrendStartedAt = nil
+                    nextStatus = .available
+                    nextLevel = reading.level
+                } else {
+                    nextStatus = .charging
+                    nextLevel = chargeBaseline ?? stableLevel ?? reading.level
+                }
+                lastRawLevel = reading.level
+            } else {
+                if let chargeTrendStartedAt,
+                   Date().timeIntervalSince(chargeTrendStartedAt) > 60 * 60 {
+                    risingSamples = 0
+                    chargeBaseline = nil
+                    self.chargeTrendStartedAt = nil
+                }
+                if let lastRawLevel, reading.level > lastRawLevel {
+                    if risingSamples == 0 {
+                        chargeBaseline = stableLevel ?? lastRawLevel
+                        chargeTrendStartedAt = Date()
+                    }
+                    risingSamples += 1
+                    if risingSamples >= 2 || reading.level - (chargeBaseline ?? lastRawLevel) >= 2 {
+                        inferredCharging = true
+                        chargePeakLevel = reading.level
+                        nextStatus = .charging
+                        nextLevel = chargeBaseline ?? lastRawLevel
+                    } else {
+                        nextStatus = .available
+                        nextLevel = reading.level
+                    }
+                } else if let lastRawLevel, reading.level < lastRawLevel {
+                    risingSamples = 0
+                    chargeBaseline = nil
+                    chargeTrendStartedAt = nil
+                    stableLevel = reading.level
+                    nextStatus = .available
+                    nextLevel = reading.level
+                } else {
+                    nextStatus = .available
+                    nextLevel = reading.level
+                    if risingSamples == 0 {
+                        stableLevel = reading.level
+                    }
+                }
+                lastRawLevel = reading.level
+            }
+        } else if reading.status == .off {
+            inferredCharging = false
+            risingSamples = 0
+            chargePeakLevel = nil
+            chargeBaseline = nil
+            chargeTrendStartedAt = nil
+            lastRawLevel = nil
+            nextStatus = .off
+            nextLevel = -1
+        } else if reading.status == .available {
+            if inferredCharging {
+                nextStatus = .charging
+                nextLevel = chargeBaseline ?? stableLevel ?? level
+            } else {
+                nextStatus = .available
+                nextLevel = stableLevel ?? -1
+            }
         }
 
-        let line = "\(on ? (status ?? "OFF") : "OFF") \(level)"
-        guard line != lastLine else { return }
-        lastLine = line
-        try? line.write(toFile: "/Users/Shared/headset.txt", atomically: true, encoding: .utf8)
-        WidgetCenter.shared.reloadAllTimelines()
+        status = nextStatus
+        level = nextLevel
+        lastChecked = Date()
+        hasReadSuccessfully = true
+        readError = nil
+        updatePresentation()
+        let state = SharedBatteryState(
+            status: status,
+            level: level,
+            updatedAt: lastChecked ?? Date(),
+            timeToFullMinutes: reading.timeToFullMinutes,
+            timeToEmptyMinutes: reading.timeToEmptyMinutes,
+            isChargingInferred: inferredCharging
+        )
+        do {
+            try state.write()
+        } catch {
+            readError = "Could not update widget data: \(error.localizedDescription)"
+            logger.error("Unable to write shared battery state: \(error.localizedDescription, privacy: .public)")
+        }
+
+        if status != previousStatus || level != previousLevel {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func updatePresentation() {
+        switch status {
+        case .charging:
+            image = menuIcon(text: level >= 0 ? "\(level)%" : "", charging: true, dim: false)
+            detail = level >= 0 ? "Charging · \(level)%" : "Charging"
+        case .available:
+            image = menuIcon(text: level >= 0 ? "\(level)%" : "", charging: false, dim: false)
+            detail = level >= 0 ? "Battery · \(level)%" : "Battery level unavailable"
+        case .off:
+            image = menuIcon(text: "", charging: false, dim: true)
+            detail = "Headset off"
+        case .unavailable:
+            image = menuIcon(text: "", charging: false, dim: true)
+            detail = hasReadSuccessfully ? "Battery unavailable" : "Checking headset…"
+        }
+    }
+
+    func setPollInterval(_ seconds: Int) {
+        guard [30, 60, 300, 900].contains(seconds) else { return }
+        pollIntervalSeconds = seconds
+        defaults.set(seconds, forKey: pollIntervalKey)
+        lastPollStartedAt = nil
+        poll(force: true)
+    }
+
+}
+
+private enum ReadError: LocalizedError, Sendable {
+    case headsetControlNotFound
+    case commandFailed(Int32)
+    case invalidOutput
+    case unknownStatus(String)
+    case invalidLevel(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .headsetControlNotFound:
+            return "headsetcontrol is not installed or is not in the app's PATH."
+        case .commandFailed(let code):
+            return "headsetcontrol exited with code \(code)."
+        case .invalidOutput:
+            return "headsetcontrol returned invalid battery data."
+        case .unknownStatus(let status):
+            return "headsetcontrol returned an unknown status: \(status)."
+        case .invalidLevel(let level):
+            return "headsetcontrol returned an invalid battery level: \(level)."
+        }
     }
 }
 
-// MARK: - App
+private func menuIcon(text: String, charging: Bool, dim: Bool) -> NSImage {
+    let assetName = charging ? "headphones-charging" : "headphones"
+    let base = NSImage(named: assetName)
+        ?? NSImage(systemSymbolName: "headphones", accessibilityDescription: nil)
+        ?? NSImage(size: NSSize(width: 18, height: 18))
+    let iconHeight: CGFloat = 18
+    let iconWidth = iconHeight * base.size.width / max(base.size.height, 1)
+    let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.menuBarFont(ofSize: 0)]
+    let textSize = text.isEmpty ? .zero : (text as NSString).size(withAttributes: attributes)
+    let totalWidth = iconWidth + (text.isEmpty ? 0 : textSize.width + 3)
+
+    let image = NSImage(size: NSSize(width: totalWidth, height: iconHeight), flipped: false) { _ in
+        base.draw(
+            in: NSRect(x: 0, y: 0, width: iconWidth, height: iconHeight),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: dim ? 0.4 : 1
+        )
+        if !text.isEmpty {
+            (text as NSString).draw(
+                at: NSPoint(x: iconWidth + 3, y: (iconHeight - textSize.height) / 2),
+                withAttributes: attributes
+            )
+        }
+        return true
+    }
+    image.isTemplate = true
+    return image
+}
+
+private struct MenuContent: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(nsImage: model.image)
+                Text(model.detail).font(.headline)
+            }
+
+            if let lastChecked = model.lastChecked {
+                Text("Last checked \(lastChecked, style: .relative) ago")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let error = model.readError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("Every \(pollIntervalLabel); 30s during charge, at least 5m apart while off.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Check every", selection: Binding(
+                get: { model.pollIntervalSeconds },
+                set: { model.setPollInterval($0) }
+            )) {
+                Text("30 seconds").tag(30)
+                Text("1 minute").tag(60)
+                Text("5 minutes").tag(300)
+                Text("15 minutes").tag(900)
+            }
+
+            HStack {
+                Button("Check now") { model.poll(force: true) }
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private var pollIntervalLabel: String {
+        switch model.pollIntervalSeconds {
+        case 30: return "30 seconds"
+        case 60: return "1 minute"
+        case 300: return "5 minutes"
+        default: return "15 minutes"
+        }
+    }
+}
 
 @main
 struct HeadsetBattery: App {
@@ -181,12 +482,10 @@ struct HeadsetBattery: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Text(model.detail)
-            Divider()
-            Button("Refresh") { model.poll() }
-            Button("Quit") { NSApp.terminate(nil) }
+            MenuContent(model: model)
         } label: {
-            Image(nsImage: model.img)
+            Image(nsImage: model.image)
         }
+        .menuBarExtraStyle(.window)
     }
 }

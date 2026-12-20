@@ -1,66 +1,80 @@
 import SwiftUI
 import WidgetKit
 
-struct Entry: TimelineEntry {
+private struct Entry: TimelineEntry {
     let date: Date
-    let state: String
-    let level: Int
+    let state: SharedBatteryState?
 }
 
-struct Provider: TimelineProvider {
-    func read() -> Entry {
-        let raw = (try? String(contentsOfFile: "/Users/Shared/headset.txt", encoding: .utf8)) ?? ""
-        let parts = raw.split(separator: " ")
-        guard parts.count == 2 else {
-            return Entry(date: Date(), state: "OFF", level: -1)
-        }
-        return Entry(date: Date(), state: String(parts[0]), level: Int(parts[1]) ?? -1)
-    }
-
+private struct Provider: TimelineProvider {
     func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), state: "BATTERY_AVAILABLE", level: 80)
+        Entry(
+            date: Date(),
+            state: SharedBatteryState(status: .available, level: 80, updatedAt: Date(),
+                                  timeToFullMinutes: nil, timeToEmptyMinutes: nil,
+                                  isChargingInferred: false)
+        )
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(read())
+        completion(Entry(date: Date(), state: SharedBatteryState.read()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        completion(Timeline(entries: [read()], policy: .after(Date().addingTimeInterval(900))))
+        let entry = Entry(date: Date(), state: SharedBatteryState.read())
+        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(300))))
     }
 }
 
-struct WidgetView: View {
+private struct WidgetView: View {
     let entry: Entry
 
-    private var isOn: Bool { entry.state == "BATTERY_AVAILABLE" }
-    private var isCharging: Bool { entry.state == "BATTERY_CHARGING" }
-
     var body: some View {
-        VStack(spacing: 4) {
+        let state = entry.state
+        let isCharging = state?.status == .charging
+        let isAvailable = state?.status == .available
+        let level = state?.level ?? -1
+
+        VStack(spacing: 5) {
             Image(isCharging ? "headphones-charging" : "headphones")
                 .resizable()
                 .scaledToFit()
                 .frame(width: 28, height: 28)
                 .foregroundStyle(isCharging ? .green : .primary)
-                .opacity(isOn || isCharging ? 1 : 0.4)
+                .opacity(state?.status == .off ? 0.4 : 1)
 
-            Text(label)
-                .font(.system(size: isOn ? 34 : 20, weight: .semibold))
-                .foregroundStyle(isOn && entry.level <= 20 ? Color.red : Color.primary)
+            Text(label(state: state, level: level))
+                .font(.system(size: isAvailable ? 34 : 20, weight: .semibold))
+                .foregroundStyle(isAvailable && level <= 20 ? .red : .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
 
-            if isOn {
-                Text("~\(max(entry.level, 0) * 3 / 10) h left")
+            if let state, isCharging, let minutes = state.timeToFullMinutes, minutes > 0 {
+                Text("~\(minutes) min to full")
                     .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let state, isAvailable, let minutes = state.timeToEmptyMinutes, minutes > 0 {
+                Text("~\(minutes) min remaining")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let updatedAt = state?.updatedAt {
+                Text("Checked \(updatedAt, style: .relative) ago")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private var label: String {
-        if isOn { return "\(entry.level)%" }
-        if isCharging { return "Charging" }
-        return "Off"
+    private func label(state: SharedBatteryState?, level: Int) -> String {
+        guard let state else { return "Waiting" }
+        switch state.status {
+        case .available: return level >= 0 ? "\(level)%" : "Unknown"
+        case .charging: return level >= 0 ? "Charging · \(level)%" : "Charging"
+        case .off: return "Off"
+        case .unavailable: return "Unavailable"
+        }
     }
 }
 
@@ -72,7 +86,7 @@ struct HeadsetWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Headset battery")
-        .description("Shows HyperX / compatible headset battery level.")
+        .description("Shows headset charge state, battery level, and last check.")
         .supportedFamilies([.systemSmall])
     }
 }
