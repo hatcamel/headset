@@ -246,7 +246,6 @@ final class Model: ObservableObject {
             nextLevel = validLevel ? reading.level : ((0...100).contains(retainedLevel) ? retainedLevel : -1)
         } else if reading.status == .available, validLevel {
             if wasCharging && !inferredCharging {
-                // The device's explicit charging flag cleared, so the cable was removed.
                 inferredCharging = false
                 risingSamples = 0
                 chargePeakLevel = nil
@@ -378,7 +377,6 @@ final class Model: ObservableObject {
         lastPollStartedAt = nil
         poll(force: true)
     }
-
 }
 
 private enum ReadError: LocalizedError, Sendable {
@@ -457,10 +455,6 @@ private struct MenuContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("Every \(pollIntervalLabel); 30s during charge, at least 5m apart while off.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
             Picker("Check every", selection: Binding(
                 get: { model.pollIntervalSeconds },
                 set: { model.setPollInterval($0) }
@@ -479,15 +473,6 @@ private struct MenuContent: View {
         }
         .padding(14)
         .frame(width: 300)
-    }
-
-    private var pollIntervalLabel: String {
-        switch model.pollIntervalSeconds {
-        case 30: return "30 seconds"
-        case 60: return "1 minute"
-        case 300: return "5 minutes"
-        default: return "15 minutes"
-        }
     }
 }
 
