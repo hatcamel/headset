@@ -129,6 +129,9 @@ final class Model: ObservableObject {
                 case .success(let reading):
                     self.apply(reading)
                 case .failure(let error):
+                    self.status = .unavailable
+                    self.level = -1
+                    self.updatePresentation()
                     self.readError = error.localizedDescription
                     self.detail = "Unable to read headset"
                     logger.error("Headset battery read failed: \(error.localizedDescription, privacy: .public)")
@@ -186,7 +189,7 @@ final class Model: ObservableObject {
             switch rawStatus {
             case "BATTERY_AVAILABLE": state = .available
             case "BATTERY_CHARGING": state = .charging
-            case "BATTERY_UNAVAILABLE": state = .off
+            case "BATTERY_UNAVAILABLE": state = .unavailable
             default: return .failure(ReadError.unknownStatus(rawStatus))
             }
 
