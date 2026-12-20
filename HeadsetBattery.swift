@@ -167,14 +167,15 @@ final class Model: ObservableObject {
                   let devices = json["devices"] as? [[String: Any]] else {
                 return .failure(ReadError.invalidOutput)
             }
+            let cloudFlightProductIDs: Set<Int> = [0x16c4, 0x1723]
             guard let device = devices.first(where: {
                       ($0["id_vendor"] as? Int) == 0x0951
-                          && ($0["id_product"] as? Int) == 0x16c4
+                          && cloudFlightProductIDs.contains($0["id_product"] as? Int ?? -1)
                   }),
                   let battery = device["battery"] as? [String: Any],
                   let rawStatus = battery["status"] as? String else {
                 return .success(HeadsetReading(
-                    status: .off,
+                    status: .unavailable,
                     level: -1,
                     timeToFullMinutes: nil,
                     timeToEmptyMinutes: nil
