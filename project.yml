@@ -2,26 +2,34 @@ name: HeadsetBattery
 options:
   deploymentTarget:
     macOS: "14.0"
+  createIntermediateGroups: true
 targets:
   HeadsetBattery:
     type: application
     platform: macOS
-    sources: [HeadsetBattery.swift]
+    sources:
+      - path: HeadsetBattery.swift
+      - path: SharedAssets.xcassets
     info:
       path: App-Info.plist
       properties:
         LSUIElement: true
+        CFBundleDisplayName: Headset Battery
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.headsetbattery
+        PRODUCT_NAME: HeadsetBattery
         CODE_SIGN_IDENTITY: "-"
         ENABLE_APP_SANDBOX: NO
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
     dependencies:
       - target: HeadsetWidget
   HeadsetWidget:
     type: app-extension
     platform: macOS
-    sources: [HeadsetWidget.swift]
+    sources:
+      - path: HeadsetWidget.swift
+      - path: SharedAssets.xcassets
     info:
       path: Widget-Info.plist
       properties:
@@ -36,4 +44,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.headsetbattery.widget
+        PRODUCT_NAME: HeadsetWidget
         CODE_SIGN_IDENTITY: "-"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
