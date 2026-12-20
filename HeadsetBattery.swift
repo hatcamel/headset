@@ -194,13 +194,14 @@ final class Model: ObservableObject {
             }
 
             let rawLevel = battery["level"] as? Int ?? -1
-            guard rawLevel == -1 || (0...100).contains(rawLevel) else {
+            let validLevel = (0...100).contains(rawLevel)
+            guard rawLevel == -1 || validLevel || state == .charging else {
                 return .failure(ReadError.invalidLevel(rawLevel))
             }
 
             return .success(HeadsetReading(
                 status: state,
-                level: rawLevel,
+                level: validLevel ? rawLevel : -1,
                 timeToFullMinutes: battery["time_to_full_min"] as? Int,
                 timeToEmptyMinutes: battery["time_to_empty_min"] as? Int
             ))
@@ -228,7 +229,8 @@ final class Model: ObservableObject {
                 stableLevel = reading.level
                 lastRawLevel = reading.level
             }
-            nextLevel = validLevel ? reading.level : (stableLevel ?? level)
+            let retainedLevel = stableLevel ?? level
+            nextLevel = validLevel ? reading.level : ((0...100).contains(retainedLevel) ? retainedLevel : -1)
         } else if reading.status == .available, validLevel {
             if wasCharging && !inferredCharging {
                 // The device's explicit charging flag cleared, so the cable was removed.
