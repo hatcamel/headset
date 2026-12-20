@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <title>headphones-01.svg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <g>
+      <path d="M2 12.5 C2 6.977 6.477 2.5 12 2.5 C17.523 2.5 22 6.977 22 12.5 L22 18.5 C22 19.052 21.552 19.5 21 19.5 C20.448 19.5 20 19.052 20 18.5 L20 12.5 C20 8.082 16.418 4.5 12 4.5 C7.582 4.5 4 8.082 4 12.5 L4 18.5 C4 19.052 3.552 19.5 3 19.5 C2.448 19.5 2 19.052 2 18.5 Z" fill="#000000"/>
+      <path d="M5.5 21.5 C4.119 21.5 3 20.381 3 19 L3 17 C3 15.619 4.119 14.5 5.5 14.5 C6.881 14.5 8 15.619 8 17 L8 19 C8 20.381 6.881 21.5 5.5 21.5 Z" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M18.5 21.5 C17.119 21.5 16 20.381 16 19 L16 17 C16 15.619 17.119 14.5 18.5 14.5 C19.881 14.5 21 15.619 21 17 L21 19 C21 20.381 19.881 21.5 18.5 21.5 Z" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <polyline points="12.333,15 14,12 10,12 11.667,9" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
