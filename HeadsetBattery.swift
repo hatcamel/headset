@@ -129,11 +129,28 @@ final class Model: ObservableObject {
                 case .success(let reading):
                     self.apply(reading)
                 case .failure(let error):
+                    self.inferredCharging = false
+                    self.risingSamples = 0
+                    self.chargePeakLevel = nil
+                    self.chargeBaseline = nil
+                    self.chargeTrendStartedAt = nil
+                    self.lastRawLevel = nil
                     self.status = .unavailable
                     self.level = -1
+                    self.lastChecked = Date()
                     self.updatePresentation()
                     self.readError = error.localizedDescription
                     self.detail = "Unable to read headset"
+                    let state = SharedBatteryState(
+                        status: .unavailable,
+                        level: -1,
+                        updatedAt: self.lastChecked ?? Date(),
+                        timeToFullMinutes: nil,
+                        timeToEmptyMinutes: nil,
+                        isChargingInferred: false
+                    )
+                    try? state.write()
+                    WidgetCenter.shared.reloadAllTimelines()
                     logger.error("Headset battery read failed: \(error.localizedDescription, privacy: .public)")
                 }
             }
@@ -316,6 +333,15 @@ final class Model: ObservableObject {
             chargeTrendStartedAt = nil
             lastRawLevel = nil
             nextStatus = .off
+            nextLevel = -1
+        } else if reading.status == .unavailable {
+            inferredCharging = false
+            risingSamples = 0
+            chargePeakLevel = nil
+            chargeBaseline = nil
+            chargeTrendStartedAt = nil
+            lastRawLevel = nil
+            nextStatus = .unavailable
             nextLevel = -1
         } else if reading.status == .available {
             if inferredCharging {

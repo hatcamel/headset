@@ -35,31 +35,31 @@ private struct WidgetView: View {
         let isAvailable = state?.status == .available
         let level = state?.level ?? -1
 
-        VStack(spacing: 5) {
+        VStack(spacing: 6) {
             Image(isCharging ? "headphones-charging" : "headphones")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 28, height: 28)
+                .frame(width: 40, height: 40)
                 .foregroundStyle(isCharging ? .green : .primary)
                 .opacity(state?.status == .off ? 0.4 : 1)
 
             Text(label(state: state, level: level))
-                .font(.system(size: isAvailable ? 34 : 20, weight: .semibold))
+                .font(.system(size: isAvailable ? 28 : 15, weight: .semibold))
                 .foregroundStyle(isAvailable && level <= 20 ? .red : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .multilineTextAlignment(.center)
 
             if let state, isCharging, let minutes = state.timeToFullMinutes, minutes > 0 {
                 Text("~\(minutes) min to full")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             } else if let state, isAvailable, let minutes = state.timeToEmptyMinutes, minutes > 0 {
                 Text("~\(minutes) min remaining")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
-        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
