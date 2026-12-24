@@ -31,6 +31,8 @@ final class Model: ObservableObject {
     @Published private(set) var history = BatteryHistory.load()
     @Published private(set) var notificationsDenied = false
     @Published var showSettings = false
+    /// True after the user selects "Let headset turn off", until the headset is off.
+    @Published private(set) var turningOff = false
     @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private var tracker = ChargeTracker()
@@ -38,6 +40,7 @@ final class Model: ObservableObject {
     private var missedRead = false
     private let keepAwake = KeepAwake()
     private var audioName: String?
+    private var soundMoved = false
     private var chargingSince: Date?
     private var lastInferredChargeAt = Date.distantPast
     private let defaults = UserDefaults.standard
@@ -150,11 +153,30 @@ final class Model: ObservableObject {
 
         audioName = reading.audioName ?? audioName
         chargingSince = status == .charging ? chargingSince ?? now : nil
+        if status == .off || status == .disconnected { turningOff = false }
+        if status.isLive, !turningOff { returnSound() }
         updateKeepAwake()
 
         if wasInferred || tracker.isInferred { lastInferredChargeAt = now }
         alertIfLow()
         alertIfCharged(reading, old: old)
+    }
+
+    /// Stops the sound to the headset, so that its own timer turns it off. There is no known power-off command.
+    func setTurningOff(_ on: Bool) {
+        turningOff = on
+        if on {
+            soundMoved = KeepAwake.moveSound(toHeadset: false, device: audioName)
+        } else {
+            returnSound()
+        }
+        updateKeepAwake()
+    }
+
+    private func returnSound() {
+        guard soundMoved else { return }
+        soundMoved = false
+        _ = KeepAwake.moveSound(toHeadset: true, device: audioName)
     }
 
     /// Stops after 4 hours of charging, because playing audio also keeps the Mac awake.
@@ -165,7 +187,7 @@ final class Model: ObservableObject {
         case .charging: on = chargingSince.map { Date().timeIntervalSince($0) < 4 * 60 * 60 } ?? false
         case .always: on = state.status.isLive
         }
-        do { try keepAwake.update(on: on, device: audioName) } catch {
+        do { try keepAwake.update(on: on && !turningOff, device: audioName) } catch {
             logger.error("Unable to keep the headset on: \(error.localizedDescription, privacy: .public)")
         }
     }

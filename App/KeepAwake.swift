@@ -7,7 +7,7 @@ final class KeepAwake {
 
     /// Starts or stops the tone. `device` is the audio device name of the headset.
     func update(on: Bool, device: String?) throws {
-        guard on, let device, let id = Self.outputDevice(named: device) else {
+        guard on, let device, let id = Self.outputDevice(where: { Self.name(of: $0) == device }) else {
             engine?.stop()
             engine = nil
             return
@@ -43,7 +43,34 @@ final class KeepAwake {
         self.engine = engine
     }
 
-    private static func outputDevice(named name: String) -> AudioDeviceID? {
+    /// Moves the sound of the Mac from the headset to the built-in speakers, or back.
+    /// Returns false if the sound was at a different output, or if macOS refuses.
+    static func moveSound(toHeadset: Bool, device: String?) -> Bool {
+        guard let headset = outputDevice(where: { name(of: $0) == device }),
+              let speakers = outputDevice(where: isBuiltIn) else { return false }
+        var target = toHeadset ? headset : speakers
+        var current = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &current) == noErr,
+              current == (toHeadset ? speakers : headset) else { return false }
+        return AudioObjectSetPropertyData(system, &address, 0, nil, size, &target) == noErr
+    }
+
+    private static func isBuiltIn(_ id: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var type: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &type) == noErr
+            && type == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    private static func outputDevice(where matches: (AudioDeviceID) -> Bool) -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
@@ -52,7 +79,7 @@ final class KeepAwake {
         guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return nil }
-        return ids.first { hasOutput($0) && self.name(of: $0) == name }
+        return ids.first { hasOutput($0) && matches($0) }
     }
 
     private static func name(of id: AudioDeviceID) -> String? {

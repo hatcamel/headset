@@ -8,6 +8,7 @@ struct MenuContent: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             if let help { helpBox(help) }
+            if model.state.status.isLive { turnOff }
             if model.showSettings {
                 SettingsView(model: model)
             } else {
@@ -39,6 +40,22 @@ struct MenuContent: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var turnOff: some View {
+        if model.turningOff {
+            HStack {
+                Text("Waiting for the headset to turn off. Do not play audio to it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Cancel") { model.setTurningOff(false) }
+            }
+        } else {
+            Button("Let headset turn off") { model.setTurningOff(true) }
+                .help("Stops the sound to the headset. The headset then turns itself off after some minutes.")
+        }
     }
 
     private var help: String? {
