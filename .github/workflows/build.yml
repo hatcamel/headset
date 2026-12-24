@@ -1,5 +1,8 @@
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -7,9 +10,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen
-      - run: xcodebuild -project HeadsetBattery.xcodeproj -scheme HeadsetBattery -configuration Release -derivedDataPath build
-      - run: ditto -c -k --keepParent build/Build/Products/Release/HeadsetBattery.app HeadsetBattery.zip
+      - run: ./build.sh test
+      - run: ./build.sh
+      - run: ditto -c -k --keepParent ~/Library/Caches/HeadsetBattery-build/HeadsetBattery.app HeadsetBattery.zip
       - run: |
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest HeadsetBattery.zip --title HeadsetBattery --notes "Latest build"

@@ -1,44 +1,44 @@
 # HeadsetBattery
 
-macOS menu-bar + widget app for the HyperX Cloud Flight Wireless. It shows battery percentage, charge state, and last-check time.
+A macOS menu bar app and widget that show the battery of a wireless headset. It is made for the HyperX Cloud Flight Wireless. Other headsets that report their battery to [headsetcontrol](https://github.com/Sapd/HeadsetControl) should also work.
 
 ## Requirements
 
-- macOS 14+
-- [headsetcontrol](https://github.com/Sapd/HeadsetControl) installed (`brew install sapd/headsetcontrol/headsetcontrol`)
+- macOS 14 or later
+- headsetcontrol: `brew install sapd/headsetcontrol/headsetcontrol`
+- To build: Xcode Command Line Tools (`xcode-select --install`). Full Xcode is not necessary.
 
-## Build (on your Mac)
+## Build and install
 
 ```bash
-brew install xcodegen
-xcodegen
-xcodebuild -project HeadsetBattery.xcodeproj \
-  -scheme HeadsetBattery \
-  -configuration Release \
-  -derivedDataPath build
-open build/Build/Products/Release/HeadsetBattery.app
+./build.sh install
 ```
 
-Or just open the generated `.xcodeproj` in Xcode and press Run.
+This builds the app, replaces `/Applications/HeadsetBattery.app`, and starts it. `./build.sh` only builds, and `./build.sh test` runs the tests. To add the widget, right-click the desktop and select **Edit Widgets**.
 
-## Install
+## Features
 
-1. Copy `HeadsetBattery.app` to `/Applications`
-2. Launch it once (menu-bar icon appears)
-3. Add the **Headset battery** widget from Notification Center / Desktop widgets if you want it
+- Battery level, charge state, and estimated time left
+- History chart for 24 hours or 7 days
+- Low battery alert and charged alert
+- Small and medium widgets
+- Option to keep the headset on, always or while charging
+- Launch at login, and an option to hide the percentage
 
-The first launch auto-registers the widget via `pluginkit`.
+| Menu bar icon | Meaning |
+|---|---|
+| Headphones and % | Headset on |
+| Headphones with bolt | Charging |
+| Dim with a slash | Headset off |
+| Dim with "!" | No dongle, or a read problem |
 
-## Icons
+## How it works
 
-- Menu bar + widget use the custom SVGs in `SharedAssets.xcassets`
-  - `headphones` – normal / off
-  - `headphones-charging` – charging
-
-## Battery polling and shared state
-
-The app checks the headset every minute by default; polling can be set to 30 seconds, 1, 5, or 15 minutes. It temporarily checks every 30 seconds while charging is likely, then returns to the selected interval. When the headset reports off, checks are never more frequent than once every five minutes. Each check invokes one `headsetcontrol` battery query; querying could wake the headset or dongle on some setups, so the default avoids continuous polling. The actual battery impact is device-dependent. A manual **Check now** action is available in the menu.
-
-The Cloud Flight estimates its battery percentage from voltage and may not report charging until the voltage crosses its charging threshold. The app detects a sustained rising percentage trend, switches to charging, and holds the last stable level rather than showing the charge ramp as real percentage progress. The status returns to battery level after the readings start falling or the headset explicitly clears its charging state.
-
-The app writes `/Users/Shared/headset-battery.json` so the sandboxed widget can display the latest state and timestamp.
+- The app runs `headsetcontrol -b -o json` at the interval that you select. It checks every 30 seconds while charging, and at most once a minute while the headset is off.
+- One failed read keeps the last level. The app shows the problem after a second failure.
+- The Cloud Flight estimates its level from voltage and reports charging late. The app reads a sustained rise (two or more increases, 3% or more in total) as charging, and shows the level from before the charge. This ends when the level falls 2%, after 20 minutes with no new high, or when the headset reports that charging ended.
+- The headset sends no data while it is off. The chart shows this time as a dotted line. The line is green if the level is higher after it, or if the headset was charging when it turned off.
+- The headset turns itself off when no audio plays. To keep it on, the app plays a 20 Hz tone at -60 dB to the headset only. This also keeps the Mac awake, so **While charging** stops after 4 hours.
+- The time left uses the drain since the last charge. It needs a drop of 3% or more in 30 minutes or more. Time at 100% does not count, because the headset reports 100% for a long time after a charge.
+- `/Users/Shared/headset-battery.json` holds the current state for the sandboxed widget. The widget shows **Not updated** when this data is more than 30 minutes old.
+- `~/Library/Application Support/HeadsetBattery/history.json` holds the last 7 days.
